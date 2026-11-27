@@ -34,7 +34,22 @@
 
 #if LIBRETRO_CORE
 #include <stdbool.h>
+#include <stdint.h>
 extern bool retro_enable_frame_limiter;
+
+/* Profiling counters (read and reset by libretro.c) */
+uint64_t prof_us_draw = 0, prof_us_wait = 0, prof_unlock_start = 0;
+uint32_t prof_skipped = 0, prof_drawn = 0;
+uint64_t prof_now_us( void )
+{
+#if defined(__linux__) || defined(__APPLE__)
+    struct timespec ts;
+    clock_gettime( CLOCK_MONOTONIC, &ts );
+    return ( uint64_t ) ts.tv_sec * 1000000ull + ( uint64_t ) ( ts.tv_nsec / 1000 );
+#else
+    return ( uint64_t ) SDL_GetTicks() * 1000ull;
+#endif
+}
 #endif
 
 /* --------------------------------------------------------------------------- */
@@ -105,7 +120,7 @@ void gr_set_fps( int fps, int skip )
  *      None
  */
 
-void gr_wait_frame(void)
+static void gr_wait_frame_impl(void)
 {
     int frame_ticks ;
 
@@ -224,6 +239,17 @@ void gr_wait_frame(void)
     last_frame_ticks = frame_ticks ;
 }
 
+#if LIBRETRO_CORE
+void gr_wait_frame(void)
+{
+    uint64_t prof_t0 = prof_now_us();
+    gr_wait_frame_impl();
+    prof_us_wait += prof_now_us() - prof_t0;
+}
+#else
+void gr_wait_frame(void) { gr_wait_frame_impl(); }
+#endif
+
 /* --------------------------------------------------------------------------- */
 
 static SDL_Color palette[256];
@@ -282,7 +308,13 @@ void gr_refresh_palette()
 
 void gr_draw_frame(void)
 {
+#if LIBRETRO_CORE
+    uint64_t prof_t0;
+    if ( jump ) { prof_skipped++; return ; }
+    prof_t0 = prof_now_us();
+#else
     if ( jump ) return ;
+#endif
 
     /* Palette update */
 
@@ -307,6 +339,11 @@ void gr_draw_frame(void)
 
     /* Update palette and screen */
 
+#if LIBRETRO_CORE
+    prof_us_draw += prof_now_us() - prof_t0;
+    prof_drawn++;
+    prof_unlock_start = prof_now_us();
+#endif
     gr_unlock_screen() ;
 }
 
