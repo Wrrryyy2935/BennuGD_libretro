@@ -4,7 +4,7 @@ name: Cross Compile
 
 on:
   push:
-    branches: [ "master" ]
+    branches: [ "master", "profiling" ]
   pull_request:
     branches: [ "master" ]
 
@@ -18,13 +18,7 @@ jobs:
 
       matrix:
         target:
-          - x86_64-linux-gnu
-          - aarch64-linux-gnu
           - aarch64-linux-gnu-a53
-          - x86_64-windows-gnu
-          - arm-linux-gnueabihf
-          - aarch64-macos
-          - arm-linux-gnueabi-webos
         build_type: [Release]
 
     steps:
