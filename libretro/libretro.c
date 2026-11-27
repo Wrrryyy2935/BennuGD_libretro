@@ -96,8 +96,43 @@ static bool bgd_finished = false;
 static bool game_unloading = false;
 extern int fps_value;
 
+/* ---- Profiling ---- */
+extern uint64_t prof_now_us(void);
+extern uint64_t prof_us_draw, prof_us_wait, prof_unlock_start;
+extern uint32_t prof_skipped, prof_drawn;
+static uint64_t prof_us_present = 0, prof_us_bgd = 0, prof_us_video = 0, prof_us_audio = 0, prof_us_audio_cb = 0;
+static uint64_t prof_us_run = 0, prof_us_gap = 0, prof_us_run_max = 0, prof_last_run_end = 0;
+static uint32_t prof_frames = 0, prof_over = 0, prof_bgd_frames = 0;
+
+static void prof_report(void)
+{
+    double f = prof_frames ? (double)prof_frames : 1.0;
+    double budget = last_av_info.timing.fps > 0 ? 1000.0 / last_av_info.timing.fps : 16.67;
+    double scripts = (double)prof_us_bgd - (double)prof_us_draw - (double)prof_us_present - (double)prof_us_wait;
+    if (scripts < 0) scripts = 0;
+    fprintf(stderr,
+        "[PROF] %u frames | run avg %.2fms max %.2fms, %u over %.1fms | frontend gap %.2fms | "
+        "bennugd %.2fms = scripts %.2f + draw %.2f + present %.2f + wait %.2f | video_cb %.2fms | audio %.2fms (cb %.2fms) | "
+        "game frames %u drawn %u skipped %u | game fps %d\n",
+        prof_frames, prof_us_run / f / 1000.0, prof_us_run_max / 1000.0, prof_over, budget, prof_us_gap / f / 1000.0,
+        prof_us_bgd / f / 1000.0, scripts / f / 1000.0, prof_us_draw / f / 1000.0, prof_us_present / f / 1000.0, prof_us_wait / f / 1000.0,
+        prof_us_video / f / 1000.0, prof_us_audio / f / 1000.0, prof_us_audio_cb / f / 1000.0,
+        prof_bgd_frames, prof_drawn, prof_skipped, fps_value);
+    fflush(stderr);
+    prof_us_present = prof_us_bgd = prof_us_video = prof_us_audio = prof_us_audio_cb = 0;
+    prof_us_run = prof_us_gap = prof_us_run_max = 0;
+    prof_frames = prof_over = prof_bgd_frames = 0;
+    prof_us_draw = prof_us_wait = 0;
+    prof_skipped = prof_drawn = 0;
+}
+
 void suspend_bgd()
 {
+    if (prof_unlock_start)
+    {
+        prof_us_present += prof_now_us() - prof_unlock_start;
+        prof_unlock_start = 0;
+    }
     co_switch(main_thread);
 }
 
@@ -444,7 +479,11 @@ static void RETRO_CALLCONV retro_audio_callback(void)
         }
     }
 
-    sdl_libretro_runaudio(audio_mixbuf, audio_mixbuf_frames*audio_frame_size);
+    {
+        uint64_t prof_t0 = prof_now_us();
+        sdl_libretro_runaudio(audio_mixbuf, audio_mixbuf_frames*audio_frame_size);
+        prof_us_audio_cb += prof_now_us() - prof_t0;
+    }
     remaining_audio_frames_to_upload = audio_mixbuf_frames - audio_batch_cb((int16_t*)audio_mixbuf, audio_mixbuf_frames);
 }
 
@@ -935,6 +974,12 @@ unsigned retro_get_region(void)
 
 void retro_run(void)
 {
+    uint64_t prof_run_start = prof_now_us();
+    uint64_t prof_t0;
+    if (prof_last_run_end)
+    {
+        prof_us_gap += prof_run_start - prof_last_run_end;
+    }
     input_poll_cb();
 
     // When retroarch is configured to do late polling it will poll input on the first call to input_state_cb in a frame.
@@ -968,10 +1013,13 @@ void retro_run(void)
         if (bgd_frames < 1) bgd_frames = 1;
         if (bgd_frames > 8) bgd_frames = 8;
     }
+    prof_t0 = prof_now_us();
     for (int i = 0; i < bgd_frames && !bgd_finished; ++i)
     {
         co_switch(bgd_thread);
     }
+    prof_us_bgd += prof_now_us() - prof_t0;
+    prof_bgd_frames += bgd_frames;
     SDL_Surface* s = SDL_GetVideoSurface();
     if (video_cb && s)
     {
@@ -1023,12 +1071,28 @@ void retro_run(void)
             retro_enable_frame_limiter = false;
         }
 
+        prof_t0 = prof_now_us();
         video_cb(s->pixels, s->w, s->h, s->pitch);
+        prof_us_video += prof_now_us() - prof_t0;
     }
 
     if (!use_audio_callback)
     {
+        prof_t0 = prof_now_us();
         retro_upload_audio();
+        prof_us_audio += prof_now_us() - prof_t0;
+    }
+
+    {
+        uint64_t prof_end = prof_now_us();
+        uint64_t run = prof_end - prof_run_start;
+        double budget_us = last_av_info.timing.fps > 0 ? 1000000.0 / last_av_info.timing.fps : 16667.0;
+        prof_us_run += run;
+        if (run > prof_us_run_max) prof_us_run_max = run;
+        if (run > budget_us) prof_over++;
+        prof_frames++;
+        prof_last_run_end = prof_end;
+        if (prof_frames >= 300) prof_report();
     }
 }
 
